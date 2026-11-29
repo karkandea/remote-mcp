@@ -11,24 +11,6 @@ export function createProxyServer(channel: RelayChannel, storageAudit: () => Pro
   rootHelperSocket?: string, windows?: RelayChannel, secondaryMac?: RelayChannel): McpServer {
   const server = new McpServer({ name: 'remote-mcp-relay', version: '0.1.0-alpha.1' });
   const auth = { _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['mcp:tools'] }] } };
-  if (secondaryMac) {
-    server.registerTool('secondary_mac_device_status', { ...auth,
-      description: 'Status of the separately paired secondary Mac; never falls back to primary Mac',
-      annotations: { readOnlyHint: true }, inputSchema: z.object({}).strict() },
-      args => secondaryMac.call('device_status', args));
-    server.registerTool('secondary_mac_terminal_start', { ...auth,
-      description: 'Run a secondary Mac owner-approved browser-* fixed command profile; no arbitrary arguments or shell',
-      inputSchema: z.object({ profile: z.string().regex(/^browser-[a-z0-9-]{1,64}$/) }).strict() },
-      args => secondaryMac.call('terminal_start', args));
-    server.registerTool('secondary_mac_terminal_poll', { ...auth,
-      description: 'Poll a secondary Mac local command job', annotations: { readOnlyHint: true },
-      inputSchema: z.object({ executionId: z.string().uuid() }).strict() },
-      args => secondaryMac.call('terminal_poll', args));
-    server.registerTool('secondary_mac_terminal_cancel', { ...auth,
-      description: 'Cancel a secondary Mac local command job',
-      inputSchema: z.object({ executionId: z.string().uuid() }).strict() },
-      args => secondaryMac.call('terminal_cancel', args));
-  }
   if (windows) {
     const descriptions = {
       fs_list: 'List entries inside the approved Windows folder',
@@ -220,6 +202,90 @@ export function createProxyServer(channel: RelayChannel, storageAudit: () => Pro
     annotations: { readOnlyHint: true }, inputSchema: z.object({}) }, args => channel.call('device_status', args));
   server.registerTool('device_disconnect', { ...auth, description: 'Revoke local access until manually resumed on the Mac',
     inputSchema: z.object({}) }, args => channel.call('device_disconnect', args));
+  // Explicit device namespace; never route secondary calls to the primary Mac.
+  if (secondaryMac) {
+    server.registerTool('secondary_mac_fs_list', { ...auth, description: 'Cacabill / secondary Mac only: List an approved directory on the connected Mac',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ path: z.string() }) },
+      args => secondaryMac.call('fs_list', args));
+    server.registerTool('secondary_mac_fs_read', { ...auth, description: 'Cacabill / secondary Mac only: Read a bounded UTF-8 file in an approved Mac directory',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ path: z.string() }) },
+      args => secondaryMac.call('fs_read', args));
+    server.registerTool('secondary_mac_fs_stat', { ...auth, description: 'Cacabill / secondary Mac only: Inspect an approved Mac file or directory',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ path: z.string() }) },
+      args => secondaryMac.call('fs_stat', args));
+    server.registerTool('secondary_mac_fs_search', { ...auth, description: 'Cacabill / secondary Mac only: Search literal text in authorized Mac files',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ directory: z.string(), query: z.string().min(1), limit: z.number().int().min(1).max(100).default(50) }) },
+      args => secondaryMac.call('fs_search', args));
+    server.registerTool('secondary_mac_fs_apply_patch', { ...auth, description: 'Cacabill / secondary Mac only: Replace one expected text occurrence (requires locally enabled writes)',
+      annotations: { destructiveHint: true }, inputSchema: z.object({ path: z.string(), expectedText: z.string().min(1), replacementText: z.string(), expectedSha256: z.string().length(64).optional() }) },
+      args => secondaryMac.call('fs_apply_patch', args));
+    server.registerTool('secondary_mac_process_list', { ...auth, description: 'Cacabill / secondary Mac only: List up to 100 current-user Mac processes without command-line arguments',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ filter: z.string().min(1).max(100).optional() }) },
+      args => secondaryMac.call('process_list', args));
+    server.registerTool('secondary_mac_process_info', { ...auth, description: 'Cacabill / secondary Mac only: Inspect a current-user Mac process by PID',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ pid: z.number().int().positive() }) },
+      args => secondaryMac.call('process_info', args));
+    server.registerTool('secondary_mac_process_stop', { ...auth, description: 'Cacabill / secondary Mac only: Gracefully stop a locally allowlisted user process with start-time confirmation',
+      annotations: { destructiveHint: true }, inputSchema: z.object({ pid: z.number().int().positive(), expectedStartedAt: z.string().min(10).max(100) }) },
+      args => secondaryMac.call('process_stop', args));
+    server.registerTool('secondary_mac_system_status', { ...auth, description: 'Cacabill / secondary Mac only: Inspect Mac uptime, memory, CPU load and approved-root disk capacity',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({}) },
+      args => secondaryMac.call('system_status', args));
+    server.registerTool('secondary_mac_system_app_open', { ...auth, description: 'Cacabill / secondary Mac only: Open a locally allowlisted macOS app; does not expose a shell',
+      inputSchema: z.object({ profile: z.string() }) }, args => secondaryMac.call('system_app_open', args));
+    server.registerTool('secondary_mac_system_service_status', { ...auth, description: 'Cacabill / secondary Mac only: Inspect an allowlisted current-user launchd service',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ label: z.string() }) },
+      args => secondaryMac.call('system_service_status', args));
+    server.registerTool('secondary_mac_system_service_restart', { ...auth, description: 'Cacabill / secondary Mac only: Restart an allowlisted user launchd service (agent itself excluded)',
+      annotations: { destructiveHint: true }, inputSchema: z.object({ label: z.string() }) },
+      args => secondaryMac.call('system_service_restart', args));
+    for (const action of ['status', 'diff', 'log'] as const) {
+      server.registerTool(`secondary_mac_git_${action}`, { ...auth, description: `Secondary Mac only: Read-only git ${action} in an approved Mac directory`,
+        annotations: { readOnlyHint: true }, inputSchema: z.object({ directory: z.string() }) },
+        args => secondaryMac.call(`git_${action}`, args));
+    }
+    server.registerTool('secondary_mac_terminal_start', { ...auth, description: 'Cacabill / secondary Mac only: Run a locally approved exact command profile (no shell)',
+      inputSchema: z.object({ profile: z.string() }) }, args => secondaryMac.call('terminal_start', args));
+    server.registerTool('secondary_mac_mac_user_exec', { ...auth, description: 'Cacabill / secondary Mac only: Execute arbitrary argv with Mac login-user privileges after the owner locally enables fullUserMode; use terminal_poll for output',
+      annotations: { destructiveHint: true }, inputSchema: z.object({ argv: z.array(z.string().max(4000)).min(1).max(64), cwd: z.string().min(1).max(4096),
+        timeoutMs: z.number().int().min(100).max(300_000).default(30_000) }) }, args => secondaryMac.call('mac_user_exec', args));
+    server.registerTool('secondary_mac_terminal_poll', { ...auth, description: 'Cacabill / secondary Mac only: Read bounded output for a local execution',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ executionId: z.string().uuid() }) },
+      args => secondaryMac.call('terminal_poll', args));
+    server.registerTool('secondary_mac_terminal_cancel', { ...auth, description: 'Cacabill / secondary Mac only: Stop one approved local execution',
+      inputSchema: z.object({ executionId: z.string().uuid() }) }, args => secondaryMac.call('terminal_cancel', args));
+    server.registerTool('secondary_mac_iphone_status', { ...auth, description: 'Cacabill / secondary Mac only: Read Mac Appium service and iPhone session status (requires local owner opt-in)',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({}) }, args => secondaryMac.call('iphone_status', args));
+    server.registerTool('secondary_mac_iphone_appium_server_start', { ...auth, description: 'Cacabill / secondary Mac only: Start the locally allowlisted Mac Appium executable bound to loopback, without a shell',
+      inputSchema: z.object({}) }, args => secondaryMac.call('iphone_appium_server_start', args));
+    server.registerTool('secondary_mac_iphone_appium_server_stop', { ...auth, description: 'Cacabill / secondary Mac only: Stop only the Appium process started by the Mac agent',
+      inputSchema: z.object({}) }, args => secondaryMac.call('iphone_appium_server_stop', args));
+    server.registerTool('secondary_mac_iphone_session_start', { ...auth, description: 'Cacabill / secondary Mac only: Start a locally configured iPhone XCUITest session; call iphone_status to poll progress',
+      inputSchema: z.object({}) }, args => secondaryMac.call('iphone_session_start', args));
+    server.registerTool('secondary_mac_iphone_session_stop', { ...auth, description: 'Cacabill / secondary Mac only: End the active Appium iPhone session',
+      inputSchema: z.object({}) }, args => secondaryMac.call('iphone_session_stop', args));
+    server.registerTool('secondary_mac_iphone_ui_tree', { ...auth, description: 'Cacabill / secondary Mac only: Read bounded iPhone UI hierarchy, potentially containing private on-screen text',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({ maxCharacters: z.number().int().min(100).max(35_000).default(12_000) }) },
+      args => secondaryMac.call('iphone_ui_tree', args));
+    server.registerTool('secondary_mac_iphone_tap', { ...auth, description: 'Cacabill / secondary Mac only: Tap a coordinate on the currently connected iPhone',
+      inputSchema: z.object({ x: z.number().int().min(0).max(4096), y: z.number().int().min(0).max(4096) }) },
+      args => secondaryMac.call('iphone_tap', args));
+    server.registerTool('secondary_mac_iphone_swipe', { ...auth, description: 'Cacabill / secondary Mac only: Perform a bounded touch swipe on the currently connected iPhone',
+      inputSchema: z.object({ fromX: z.number().int().min(0).max(4096), fromY: z.number().int().min(0).max(4096),
+        toX: z.number().int().min(0).max(4096), toY: z.number().int().min(0).max(4096),
+        durationMs: z.number().int().min(100).max(3000).default(450) }) },
+      args => secondaryMac.call('iphone_swipe', args));
+    server.registerTool('secondary_mac_iphone_app_open', { ...auth, description: 'Cacabill / secondary Mac only: Activate only an iPhone app that the Mac owner allowlisted',
+      inputSchema: z.object({ bundleId: z.string().min(3).max(150) }) }, args => secondaryMac.call('iphone_app_open', args));
+    server.registerTool('secondary_mac_iphone_screenshot', { ...auth, description: 'Cacabill / secondary Mac only: Return an iPhone screenshot as an image; may expose private screen content',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({}) }, args => secondaryMac.call('iphone_screenshot', args));
+    server.registerTool('secondary_mac_device_info', { ...auth, description: 'Cacabill / secondary Mac only: Connected Mac device information',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({}) }, args => secondaryMac.call('device_info', args));
+    server.registerTool('secondary_mac_device_status', { ...auth, description: 'Cacabill / secondary Mac only: Connected Mac access and permissions',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({}) }, args => secondaryMac.call('device_status', args));
+    server.registerTool('secondary_mac_device_disconnect', { ...auth, description: 'Cacabill / secondary Mac only: Revoke local access until manually resumed on the Mac',
+      inputSchema: z.object({}) }, args => secondaryMac.call('device_disconnect', args));
+  }
   // An intentionally narrow batch: all children are individually read-only and schema-validated.
   // This is not a remote script runner and cannot call privileged, write or recursive batch tools.
   const batchValidators = {
