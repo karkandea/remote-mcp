@@ -18,6 +18,7 @@ export type RelayConfig = {
   port: number;
   rootHelperSocket?: string;
   windowsDeviceFingerprint?: string;
+  secondaryMacFingerprint?: string;
 };
 
 export function relayConfigFromEnv(env: NodeJS.ProcessEnv = process.env): RelayConfig {
@@ -28,6 +29,7 @@ export function relayConfigFromEnv(env: NodeJS.ProcessEnv = process.env): RelayC
     port: Number(env.RELAY_PORT ?? '3417'),
     rootHelperSocket: env.RELAY_ROOT_HELPER_SOCKET || undefined,
     windowsDeviceFingerprint: env.RELAY_WINDOWS_DEVICE_FINGERPRINT,
+    secondaryMacFingerprint: env.RELAY_SECONDARY_MAC_FINGERPRINT,
   };
 }
 
@@ -53,6 +55,12 @@ export function validateRelayConfig(config: RelayConfig): void {
       (!/^[a-f0-9]{64}$/.test(config.windowsDeviceFingerprint) ||
        config.windowsDeviceFingerprint === deviceFingerprint(config.deviceToken))) {
     throw new Error('RELAY_WINDOWS_DEVICE_FINGERPRINT must be a SHA-256 fingerprint distinct from the Mac credential');
+  }
+  if (config.secondaryMacFingerprint !== undefined &&
+      (!/^[a-f0-9]{64}$/.test(config.secondaryMacFingerprint) ||
+       config.secondaryMacFingerprint === deviceFingerprint(config.deviceToken) ||
+       config.secondaryMacFingerprint === config.windowsDeviceFingerprint)) {
+    throw new Error('RELAY_SECONDARY_MAC_FINGERPRINT must be a distinct SHA-256 fingerprint');
   }
   if (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535) throw new Error('Invalid RELAY_PORT');
   // Security default: Nginx reverse-proxies loopback. Never bind relay to a public interface.
@@ -101,8 +109,10 @@ export async function startRelayServer(config: RelayConfig,
   const channel = new RelayChannel();
   const windows = config.windowsDeviceFingerprint ?
     { channel: new RelayChannel('Windows agent'), fingerprint: config.windowsDeviceFingerprint } : undefined;
-  const agentSockets = createAgentSocketServer(channel, config.deviceToken, windows);
-  const handler = createMcpHandler(() => createProxyServer(channel, storageAudit, config.rootHelperSocket, windows?.channel),
+  const secondaryMac = config.secondaryMacFingerprint ?
+    { channel: new RelayChannel('Secondary Mac agent'), fingerprint: config.secondaryMacFingerprint } : undefined;
+  const agentSockets = createAgentSocketServer(channel, config.deviceToken, windows, secondaryMac);
+  const handler = createMcpHandler(() => createProxyServer(channel, storageAudit, config.rootHelperSocket, windows?.channel, secondaryMac?.channel),
     { maxRequestBodySize: 1_048_576 });
   const metadataPath = '/.well-known/oauth-protected-resource';
   const metadataUrl = `${config.publicOrigin}${metadataPath}`;
