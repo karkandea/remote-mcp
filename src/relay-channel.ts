@@ -125,7 +125,8 @@ export class RelayChannel {
 }
 
 export function createAgentSocketServer(channel: RelayChannel, secret: string,
-  windows?: { channel: RelayChannel; fingerprint: string }): {
+  windows?: { channel: RelayChannel; fingerprint: string },
+  secondaryMac?: { channel: RelayChannel; fingerprint: string }): {
   upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void;
   close: () => Promise<void>;
 } {
@@ -140,6 +141,10 @@ export function createAgentSocketServer(channel: RelayChannel, secret: string,
       const bearer = req.headers.authorization;
       let target: RelayChannel | undefined;
       if (device === undefined && safeTokenEqual(bearer, secret)) target = channel;
+      if (!target && secondaryMac && device === undefined && bearer && /^Bearer [a-f0-9]{64}$/.test(bearer) &&
+          safeTokenEqual(`Bearer ${deviceFingerprint(bearer.slice(7))}`, secondaryMac.fingerprint)) {
+        target = secondaryMac.channel;
+      }
       if (windows && device === 'windows' && bearer && /^Bearer [a-f0-9]{64}$/.test(bearer) &&
           safeTokenEqual(`Bearer ${deviceFingerprint(bearer.slice(7))}`, windows.fingerprint)) {
         target = windows.channel;
@@ -159,6 +164,7 @@ export function createAgentSocketServer(channel: RelayChannel, secret: string,
     async close() {
       channel.close();
       windows?.channel.close();
+      secondaryMac?.channel.close();
       for (const client of server.clients) client.terminate();
       await new Promise<void>(resolve => server.close(() => resolve()));
     },
