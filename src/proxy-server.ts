@@ -8,9 +8,27 @@ import { callRootHelper, type RootOperation } from './root-helper.js';
 
 /** Mac tool requests cross the agent channel; VPS inventory is read locally by the relay. */
 export function createProxyServer(channel: RelayChannel, storageAudit: () => Promise<unknown> = auditVpsStorage,
-  rootHelperSocket?: string, windows?: RelayChannel): McpServer {
+  rootHelperSocket?: string, windows?: RelayChannel, secondaryMac?: RelayChannel): McpServer {
   const server = new McpServer({ name: 'remote-mcp-relay', version: '0.1.0-alpha.1' });
   const auth = { _meta: { securitySchemes: [{ type: 'oauth2', scopes: ['mcp:tools'] }] } };
+  if (secondaryMac) {
+    server.registerTool('secondary_mac_device_status', { ...auth,
+      description: 'Status of the separately paired secondary Mac; never falls back to primary Mac',
+      annotations: { readOnlyHint: true }, inputSchema: z.object({}).strict() },
+      args => secondaryMac.call('device_status', args));
+    server.registerTool('secondary_mac_terminal_start', { ...auth,
+      description: 'Run a secondary Mac owner-approved browser-* fixed command profile; no arbitrary arguments or shell',
+      inputSchema: z.object({ profile: z.string().regex(/^browser-[a-z0-9-]{1,64}$/) }).strict() },
+      args => secondaryMac.call('terminal_start', args));
+    server.registerTool('secondary_mac_terminal_poll', { ...auth,
+      description: 'Poll a secondary Mac local command job', annotations: { readOnlyHint: true },
+      inputSchema: z.object({ executionId: z.string().uuid() }).strict() },
+      args => secondaryMac.call('terminal_poll', args));
+    server.registerTool('secondary_mac_terminal_cancel', { ...auth,
+      description: 'Cancel a secondary Mac local command job',
+      inputSchema: z.object({ executionId: z.string().uuid() }).strict() },
+      args => secondaryMac.call('terminal_cancel', args));
+  }
   if (windows) {
     const descriptions = {
       fs_list: 'List entries inside the approved Windows folder',
